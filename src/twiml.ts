@@ -1,4 +1,5 @@
-import { Router } from 'express';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { Router, type RequestHandler } from 'express';
 import twilio from 'twilio';
 import { env, twilioConfigured } from './env';
 
@@ -25,6 +26,25 @@ function relayTwiml(): string {
   ].join('\n');
 }
 
+function sameSecret(a: string, b: string): boolean {
+  const digest = (value: string) => createHash('sha256').update(value).digest();
+  return timingSafeEqual(digest(a), digest(b));
+}
+
+// These routes spend Twilio credit, so they stay closed until API_TOKEN is set.
+const requireToken: RequestHandler = (req, res, next) => {
+  if (!env.apiToken) {
+    res.status(503).json({ error: 'api_token_not_configured' });
+    return;
+  }
+  const given = (req.get('authorization') ?? '').replace(/^Bearer\s+/i, '');
+  if (!sameSecret(given, env.apiToken)) {
+    res.status(401).json({ error: 'unauthorized' });
+    return;
+  }
+  next();
+};
+
 voiceRouter.all('/incoming', (_req, res) => {
   if (!twilioConfigured() || !env.publicWssUrl) {
     res.status(503).json({ error: 'voice_not_configured', missing: ['TWILIO_*', 'PUBLIC_WSS_URL'] });
@@ -33,7 +53,7 @@ voiceRouter.all('/incoming', (_req, res) => {
   res.type('text/xml').send(relayTwiml());
 });
 
-voiceRouter.post('/call', async (req, res) => {
+voiceRouter.post('/call', requireToken, async (req, res) => {
   if (!twilioConfigured() || !env.publicBaseUrl) {
     res.status(503).json({ error: 'voice_not_configured' });
     return;
@@ -57,7 +77,7 @@ voiceRouter.post('/call', async (req, res) => {
   }
 });
 
-voiceRouter.post('/text', async (req, res) => {
+voiceRouter.post('/text', requireToken, async (req, res) => {
   if (!twilioConfigured()) {
     res.status(503).json({ error: 'twilio_not_configured' });
     return;

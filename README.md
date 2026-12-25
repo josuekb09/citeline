@@ -5,7 +5,7 @@ Check whether a scholarly reference exists, by phone.
 Call a number, read a reference out loud, and hear one of three verdicts in a few seconds:
 
 - **Green** — the reference matches a record.
-- **Orange** — the paper exists, but a detail differs (year, DOI, venue), and the agent says which one.
+- **Orange** — the paper exists, but a detail differs (author, year, DOI), and the agent says which one.
 - **Red** — no record matches, so the reference is probably fabricated.
 
 Built for the Twilio Voice AI Hackathon, Track 1 (The Voice AI Agent). Twilio carries the call; the verification logic queries Crossref, OpenAlex, Semantic Scholar, PubMed and arXiv directly.
@@ -19,7 +19,7 @@ caller
 Twilio Conversation Relay        (speech to text, barge-in, text to speech)
   |  WebSocket: setup, prompt, error
   v
-this service  --> interpret.ts        spoken reference -> { title, year, doi }
+this service  --> interpret.ts        spoken reference -> { title, year, doi, names }
               --> tools.ts            Crossref + OpenAlex + Semantic Scholar + PubMed + arXiv, in parallel
               --> verdict.ts          green / orange / red, with the difference that decided it
               --> sms.ts              the DOI link, on request
@@ -33,8 +33,8 @@ No language model is required. The default path is deterministic, which keeps th
 | --- | --- | --- |
 | GET | `/health` | Service state, and whether Twilio is configured |
 | GET, POST | `/voice/incoming` | Returns the Conversation Relay TwiML. Point the Twilio number here |
-| POST | `/voice/call` | `{ "to": "+12025550123" }` places an outbound call that runs the same agent |
-| POST | `/voice/text` | `{ "to": "+27...", "body": "..." }` sends one SMS |
+| POST | `/voice/call` | `{ "to": "+12025550123" }` places an outbound call that runs the same agent. Needs `API_TOKEN` |
+| POST | `/voice/text` | `{ "to": "+27...", "body": "..." }` sends one SMS. Needs `API_TOKEN` |
 | WS | `/voice/ws` | Conversation Relay socket: receives `setup` and `prompt`, sends `text` |
 
 ## Setup
@@ -56,6 +56,7 @@ The service listens on `PORT` (8080 by default).
 | `TWILIO_PHONE_NUMBER` | yes | The Twilio number that answers, in E.164 |
 | `PUBLIC_BASE_URL` | yes | Public HTTPS address of this service |
 | `PUBLIC_WSS_URL` | yes | Public `wss://` address of `/voice/ws` |
+| `API_TOKEN` | for `/voice/call` and `/voice/text` | A long random secret you choose. Those two routes stay closed until it is set |
 | `CROSSREF_MAILTO` | no | Contact address for the Crossref polite pool |
 | `OPENALEX_API_KEY` | no | Free key; without it OpenAlex rate-limits anonymous search |
 | `SEMANTIC_SCHOLAR_API_KEY` | no | Free key; without it Semantic Scholar answers 429 under load |
@@ -64,6 +65,19 @@ The service listens on `PORT` (8080 by default).
 | `LLM_API_KEY` | no | Enables the optional model pass |
 | `LLM_MODEL` | no | Model name for that pass |
 | `PORT` | no | Default 8080 |
+
+### Protecting your Twilio credit
+
+`/voice/call` and `/voice/text` spend money, so they answer only when the request carries your `API_TOKEN`:
+
+```bash
+curl -X POST https://YOUR_HOST/voice/call \
+  -H "Authorization: Bearer YOUR_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "to": "+12025550123" }'
+```
+
+Without the right token they answer 401, and without `API_TOKEN` set they answer 503. Saying "text it to me" sends an SMS only on a socket that carries a valid Twilio signature, so `PUBLIC_WSS_URL` must be exactly the address Twilio connects to.
 
 ## Twilio configuration
 
@@ -107,6 +121,7 @@ Agent   Sent. Check your messages.
 
 ```
 Caller  Ten point one zero eight zero slash zero three zero seven five zero seven nine
+        point two zero one one point five nine eight five zero five
 Agent   That matches a record. Framing student engagement in higher education. 2013, Studies in Higher Education.
 ```
 
@@ -114,6 +129,7 @@ Agent   That matches a record. Framing student engagement in higher education. 2
 
 - A match proves the paper exists. It does not prove the paper supports the sentence it is cited for.
 - The five sources are queried without API keys; Semantic Scholar and PubMed rate-limit, and the agent degrades to the sources that answered.
+- The author check is cautious. It reads the name said before the year or after "by", and one name found on the record is enough, so a wrong co-author can go unnoticed.
 - DOIs are never read aloud. The agent offers an SMS instead, because a spoken DOI is unusable.
 - When no source answers, the agent says the databases are not answering. It never calls a reference fabricated because a network call failed.
 - A red verdict needs the registry to have answered: if Crossref failed and fewer than three sources answered, the agent says it cannot check right now instead of guessing.

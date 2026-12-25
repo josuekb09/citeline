@@ -63,6 +63,34 @@ export function titleSimilarity(query: string, candidateTitle: string, authors: 
   return Math.round(Math.min(1, containment * 0.75 + coverage * 0.25) * 100) / 100;
 }
 
+// Words that surround a name in speech but are not part of it.
+const NOT_NAMES = new Set([
+  'check', 'verify', 'look', 'search', 'find', 'please', 'can', 'could', 'you', 'there', 'about',
+  'paper', 'article', 'study', 'book', 'reference', 'citation', 'journal', 'doi', 'author', 'authors',
+  'called', 'titled', 'written', 'published', 'year', 'have', 'has', 'want', 'one', 'hello', 'okay', 'yes',
+  'colleagues', 'others', 'et', 'al',
+]);
+
+/**
+ * Returns the author the caller said when nobody on the record has that name.
+ * Says nothing when unsure: a phrase that shares a word with the title is not
+ * treated as a name, and one matching name is enough.
+ */
+export function wrongAuthor(names: string[], candidate: Candidate): string | undefined {
+  const onRecord = new Set(normaliseTitle(candidate.authors.join(' ')).split(' '));
+  const inTitle = new Set(keywords(candidate.title));
+  if (candidate.authors.length === 0) return undefined;
+
+  const said: string[] = [];
+  for (const phrase of names) {
+    const words = keywords(phrase).filter((word) => !NOT_NAMES.has(word));
+    if (words.length === 0 || words.length > 6 || words.some((word) => inTitle.has(word))) continue;
+    if (words.some((word) => onRecord.has(word))) return undefined;
+    said.push(words.join(' '));
+  }
+  return said[0];
+}
+
 export function normaliseDoi(doi: string): string {
   return doi
     .toLowerCase()
@@ -85,7 +113,7 @@ export function unavailableVerdict(): Verdict {
 }
 
 export function buildVerdict(
-  query: { title?: string; year?: number; doi?: string },
+  query: { title?: string; year?: number; doi?: string; names?: string[] },
   candidates: Candidate[],
 ): Verdict {
   const best = candidates[0];
@@ -99,6 +127,11 @@ export function buildVerdict(
   }
 
   const differences: string[] = [];
+  const author = wrongAuthor(query.names ?? [], best);
+  if (author) {
+    const others = best.authors.length > 1 ? ' and others' : '';
+    differences.push(`the author: I heard ${author}, the record says ${best.authors[0]}${others}`);
+  }
   if (query.year && best.year && query.year !== best.year) {
     differences.push(`the year: you said ${query.year}, the record says ${best.year}`);
   }

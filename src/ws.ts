@@ -1,4 +1,7 @@
+import type { IncomingMessage } from 'node:http';
+import twilio from 'twilio';
 import type { WebSocket, WebSocketServer } from 'ws';
+import { env, twilioConfigured } from './env';
 import { interpret } from './interpret';
 import { refineReference } from './llm';
 import { logTurn } from './latency';
@@ -9,6 +12,7 @@ import { buildVerdict, keywords, unavailableVerdict, type Candidate } from './ve
 type Session = {
   id: string;
   from: string;
+  fromTwilio: boolean;
   turn: number;
   candidates: Candidate[];
   selected?: Candidate;
@@ -17,6 +21,13 @@ type Session = {
 };
 
 const sessions = new Map<string, Session>();
+
+// Twilio signs the socket handshake with the wss:// address given in the TwiML.
+function signedByTwilio(request: IncomingMessage): boolean {
+  if (!twilioConfigured() || !env.publicWssUrl) return false;
+  const signature = String(request.headers['x-twilio-signature'] ?? '');
+  return twilio.validateRequest(env.twilioAuthToken, signature, env.publicWssUrl, {});
+}
 
 function speak(socket: WebSocket, text: string, last = false): void {
   socket.send(JSON.stringify({ type: 'text', token: text, last, interruptible: true, preemptible: true }));
@@ -54,7 +65,8 @@ async function handleTurn(socket: WebSocket, session: Session, spoken: string): 
       formatCitation(chosen, 'apa'),
       chosen.doi ? `https://doi.org/${chosen.doi.replace(/^https?:\/\/doi\.org\//, '')}` : chosen.url ?? '',
     ].filter(Boolean).join('\n');
-    const sent = await sendSms(session.from, body);
+    // Anyone can open this socket and claim any number, so only a real call may text.
+    const sent = session.fromTwilio && await sendSms(session.from, body);
     session.lastSpoken = sent
       ? 'Sent. Check your messages.'
       : 'I could not send the message. The DOI is on the record page.';
@@ -103,7 +115,7 @@ async function handleTurn(socket: WebSocket, session: Session, spoken: string): 
   const confident = result.answered.includes('Crossref') || result.answered.length >= 3;
   const raw = result.answered.length === 0
     ? unavailableVerdict()
-    : buildVerdict({ title: query, year: intent.year, doi: intent.doi }, result.candidates);
+    : buildVerdict({ title: query, year: intent.year, doi: intent.doi, names: intent.names }, result.candidates);
   const verdict = raw.level === 'red' && !confident ? unavailableVerdict() : raw;
   session.candidates = verdict.candidates;
   session.selected = verdict.best;
@@ -123,7 +135,8 @@ async function handleTurn(socket: WebSocket, session: Session, spoken: string): 
 }
 
 export function attachVoiceSocket(wss: WebSocketServer): void {
-  wss.on('connection', (socket: WebSocket) => {
+  wss.on('connection', (socket: WebSocket, request: IncomingMessage) => {
+    const fromTwilio = signedByTwilio(request);
     let session: Session | undefined;
 
     socket.on('message', (raw: Buffer) => {
@@ -138,6 +151,7 @@ export function attachVoiceSocket(wss: WebSocketServer): void {
         session = {
           id: String(message.sessionId ?? 'unknown'),
           from: String(message.from ?? ''),
+          fromTwilio,
           turn: 0,
           candidates: [],
           lastSpoken: '',
